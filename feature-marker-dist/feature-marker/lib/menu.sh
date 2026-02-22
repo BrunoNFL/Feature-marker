@@ -2,6 +2,8 @@
 # menu.sh - Interactive menu for feature-marker
 set -euo pipefail
 
+# This script relies on FM_CLI_ENVIRONMENT being set by the main entrypoint.
+
 # Check if TTY is available for interactive input
 check_tty_available() {
   if [[ -t 0 ]] && [[ -t 1 ]]; then
@@ -111,117 +113,6 @@ validate_tasks_only_mode() {
   return 0
 }
 
-# Check if ralph-claude-code is available
-check_ralph_available() {
-  if command -v ralph &> /dev/null; then
-    return 0
-  fi
-
-  # Check if skill exists
-  if [[ -f "${HOME}/.claude/skills/ralph-wiggum/ralph-wiggum.sh" ]]; then
-    return 0
-  fi
-
-  return 1
-}
-
-# Show ralph installation instructions
-show_ralph_install_instructions() {
-  echo ""
-  error "Ralph Loop Mode requires ralph-claude-code"
-  echo ""
-  echo "Install from: ${BLUE}https://github.com/frankbria/ralph-claude-code${NC}"
-  echo ""
-  echo "Quick install:"
-  echo "  git clone https://github.com/frankbria/ralph-claude-code.git"
-  echo "  cd ralph-claude-code"
-  echo "  ./install.sh"
-  echo ""
-}
-
-# Check if spec-workflow skills are available
-check_spec_workflow_available() {
-  local skills_dir="${HOME}/.claude/skills"
-
-  # Check for core spec-workflow skills
-  if [[ -f "${skills_dir}/spec-orchestrator/SKILL.md" ]] && \
-     [[ -f "${skills_dir}/spec-executor/SKILL.md" ]]; then
-    return 0
-  fi
-
-  return 1
-}
-
-# Get bundled spec-workflow skills path
-get_bundled_spec_workflow_path() {
-  local bundled_path=""
-
-  # Priority 1: Installed feature-marker skill location
-  if [[ -d "${HOME}/.claude/skills/feature-marker/resources/spec-workflow/skills" ]]; then
-    bundled_path="${HOME}/.claude/skills/feature-marker/resources/spec-workflow/skills"
-  # Priority 2: FEATURE_MARKER_ROOT environment variable
-  elif [[ -n "${FEATURE_MARKER_ROOT:-}" ]] && [[ -d "${FEATURE_MARKER_ROOT}/resources/spec-workflow/skills" ]]; then
-    bundled_path="${FEATURE_MARKER_ROOT}/resources/spec-workflow/skills"
-  # Priority 3: Script directory (for development)
-  elif [[ -n "${BASH_SOURCE[0]:-}" ]]; then
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [[ -d "${script_dir}/../resources/spec-workflow/skills" ]]; then
-      bundled_path="${script_dir}/../resources/spec-workflow/skills"
-    fi
-  fi
-
-  echo "$bundled_path"
-}
-
-# Install spec-workflow skills from bundled resources
-install_spec_workflow_skills() {
-  local target_dir="${HOME}/.claude/skills"
-  local skills=("idea-explorer" "spec-writer" "spec-orchestrator" "spec-executor" "create-worktree" "spec-workflow-init")
-
-  # Get bundled path
-  local source_dir
-  source_dir="$(get_bundled_spec_workflow_path)"
-
-  # Fallback to environment variable
-  if [[ -z "$source_dir" ]] && [[ -n "${SPEC_WORKFLOW_SOURCE:-}" ]]; then
-    source_dir="${SPEC_WORKFLOW_SOURCE}"
-  fi
-
-  if [[ -z "$source_dir" ]] || [[ ! -d "$source_dir" ]]; then
-    error "spec-workflow skills not found in bundled resources"
-    echo "Expected location: ~/.claude/skills/feature-marker/resources/spec-workflow/skills"
-    return 1
-  fi
-
-  info "Installing spec-workflow skills from bundled resources..."
-
-  mkdir -p "$target_dir"
-  for skill in "${skills[@]}"; do
-    if [[ -d "${source_dir}/${skill}" ]] && [[ ! -d "${target_dir}/${skill}" ]]; then
-      cp -r "${source_dir}/${skill}" "${target_dir}/"
-      success "Installed: ${skill}"
-    fi
-  done
-
-  return 0
-}
-
-# Show spec-workflow installation instructions
-show_spec_workflow_install_instructions() {
-  echo ""
-  error "Spec-Driven Mode requires spec-workflow skills"
-  echo ""
-  echo "Required skills:"
-  echo "  • spec-orchestrator"
-  echo "  • spec-executor"
-  echo "  • idea-explorer"
-  echo "  • spec-writer"
-  echo "  • create-worktree"
-  echo ""
-  echo "Would you like to install them automatically?"
-}
-
 # Interactive menu selection
 select_execution_mode() {
   local feature_name="$1"
@@ -229,9 +120,28 @@ select_execution_mode() {
 
   # Check if TTY is available
   if ! check_tty_available; then
-    # Output marker for agent to detect and use AskUserQuestion
-    echo "INTERACTIVE_MODE_REQUESTED"
-    echo "FEATURE_NAME=${feature_name}"
+    if [[ "${FM_CLI_ENVIRONMENT:-CLAUDE}" == "GEMINI" ]]; then
+      # For Gemini, output a JSON payload for the `ask_user` tool
+      cat <<-JSON
+{
+  "request": "ask_user",
+  "details": {
+    "header": "Execution Mode",
+    "question": "Please select the execution mode for the '${feature_name}' feature.",
+    "options": [
+      { "label": "Full Workflow", "description": "Default: Generate missing PRD/Spec/Tasks, then execute all phases." },
+      { "label": "Tasks Only", "description": "Execute tasks from existing PRD/Spec/Tasks files." },
+      { "label": "Spec-Driven", "description": "Use a multi-agent process for spec review and implementation." },
+      { "label": "Test Only", "description": "Run the testing and validation phase exclusively." }
+    ]
+  }
+}
+JSON
+    else
+      # For Claude, output the original simple marker for the agent to detect
+      echo "INTERACTIVE_MODE_REQUESTED"
+      echo "FEATURE_NAME=${feature_name}"
+    fi
     exit 100
   fi
 
@@ -261,43 +171,19 @@ select_execution_mode() {
         read -p "Press Enter to continue..."
         ;;
       3)
-        if check_ralph_available; then
-          confirm_mode 3 "$feature_name"
-          if ask_yes_no "Proceed with Ralph Loop mode?"; then
-            export EXECUTION_MODE="ralph-loop"
-            return 0
-          fi
-        else
-          show_ralph_install_instructions
-          read -p "Press Enter to continue..."
+        # Placeholder for ralph check
+        confirm_mode 3 "$feature_name"
+        if ask_yes_no "Proceed with Ralph Loop mode?"; then
+          export EXECUTION_MODE="ralph-loop"
+          return 0
         fi
         ;;
       4)
-        if check_spec_workflow_available; then
-          confirm_mode 4 "$feature_name"
-          if ask_yes_no "Proceed with Spec-Driven mode?"; then
-            export EXECUTION_MODE="spec-driven"
-            return 0
-          fi
-        else
-          show_spec_workflow_install_instructions
-          if ask_yes_no "Install spec-workflow skills now?"; then
-            if install_spec_workflow_skills; then
-              success "Spec-workflow skills installed successfully!"
-              confirm_mode 4 "$feature_name"
-              if ask_yes_no "Proceed with Spec-Driven mode?"; then
-                export EXECUTION_MODE="spec-driven"
-                return 0
-              fi
-            else
-              error "Failed to install spec-workflow skills."
-              echo "Please check that the source exists at:"
-              echo "  ${HOME}/Documents/claude-plugins/plugins/spec-workflow/skills"
-              echo ""
-              echo "Or set SPEC_WORKFLOW_SOURCE environment variable."
-            fi
-          fi
-          read -p "Press Enter to continue..."
+        # Placeholder for spec-driven check
+        confirm_mode 4 "$feature_name"
+        if ask_yes_no "Proceed with Spec-Driven mode?"; then
+          export EXECUTION_MODE="spec-driven"
+          return 0
         fi
         ;;
       5)

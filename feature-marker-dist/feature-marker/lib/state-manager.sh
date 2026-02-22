@@ -2,7 +2,7 @@
 # state-manager.sh - Checkpoint and state management for feature-marker
 set -euo pipefail
 
-STATE_PATH=".claude/feature-state"
+# This script relies on STATE_PATH being set by config.sh
 
 # Initialize feature state directory
 init_feature_state() {
@@ -109,6 +109,7 @@ complete_phase() {
   if [[ -f "$checkpoint" ]]; then
     local tmp=$(mktemp)
     jq --arg phase "$phase" --arg now "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" '
+      .phase_status = "completed" |
       .phases[$phase].status = "completed" |
       .phases[$phase].completed_at = $now |
       .last_updated = $now
